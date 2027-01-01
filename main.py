@@ -123,7 +123,15 @@ def draw(path, sym, tf, cs, a, title, text):
 
 async def speak(text, path):
     import edge_tts
-    await edge_tts.Communicate(text, VOICE, rate="+8%").save(str(path))
+    for attempt in range(1, 7):
+        try:
+            await edge_tts.Communicate(text, VOICE, rate="+8%").save(str(path))
+            return
+        except Exception as e:
+            if attempt == 6:
+                raise
+            print(f"Ses servisi hatası ({type(e).__name__}), {attempt}. deneme")
+            await asyncio.sleep(10 * attempt)
 
 
 def ffmpeg(*args):
