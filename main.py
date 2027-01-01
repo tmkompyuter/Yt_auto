@@ -315,21 +315,25 @@ def check_telegram():
         print("::notice::Gruba test mesajı gönderildi")
 
 
-def publish(video, title, description):
+def publish(video, title, description, hold=False):
     if DRY_RUN:
         Path("output").mkdir(exist_ok=True)
         Path("output/preview.mp4").write_bytes(video.read_bytes())
         print("Deneme modu:", title)
         check_telegram()
         return None
+    if hold:
+        os.environ["PRIVACY"] = "private"
     vid = upload(video, title, description)
+    sent = None
     with open(video, "rb") as f:
-        sent = telegram("sendVideo", "TG_CHANNEL", files={"video": f},
+        sent = None if hold else telegram("sendVideo", "TG_CHANNEL", files={"video": f},
                         caption=f"{title}\n\n{description}"[:1024], supports_streaming="true")
     private = (os.getenv("PRIVACY") or "private") != "public"
     telegram("sendMessage", "TG_CHAT",
              text=f"YouTube'a yüklendi{' (gizli)' if private else ''}: https://youtu.be/{vid}\n"
-                  f"Telegram kanalı: {'gönderildi' if sent else 'GÖNDERİLEMEDİ'}")
+                  f"Telegram kanalı: {'gönderildi' if sent else 'bekletildi (hikâye doğrulanmadı)' if hold else 'GÖNDERİLEMEDİ'}")
+    print(f"::notice::https://youtu.be/{vid} telegram={'ok' if sent else 'yok'}")
     return vid
 
 
@@ -365,7 +369,8 @@ def main():
             title = f"{story['title']} #Shorts"
             text = " ".join(story["lines"]) + "\n\nNot financial advice. Chart values are approximate."
             record = {}
-        vid = publish(video, title, text)
+        vid = publish(video, title, text,
+                      hold=key.startswith("story|") and os.getenv("STORIES_VERIFIED") != "true")
     if vid:
         history[key] = {**record, "video_id": vid}
         HISTORY.write_text(json.dumps(history, indent=2))

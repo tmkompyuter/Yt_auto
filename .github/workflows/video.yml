@@ -27,6 +27,7 @@ jobs:
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           PRIVACY: ${{ vars.PRIVACY }}
+          STORIES_VERIFIED: ${{ vars.STORIES_VERIFIED }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
