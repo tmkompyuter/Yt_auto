@@ -288,13 +288,49 @@ def render_quiz(tmp, sym, cs, day):
     return final
 
 
+def telegram(method, chat_env, files=None, **data):
+    """Telegram hatası YouTube yüklemesini bozmaz. Token içeren adres loga yazılmaz."""
+    token, chat = os.getenv("TG_TOKEN"), os.getenv(chat_env)
+    if not token or not chat:
+        return None
+    try:
+        res = requests.post(f"https://api.telegram.org/bot{token}/{method}",
+                            data={"chat_id": chat, **data}, files=files, timeout=180).json()
+        if not res.get("ok"):
+            print(f"::warning::Telegram {method} ({chat_env}): {res.get('description')}")
+            return None
+        return res["result"]
+    except Exception as e:
+        print(f"::warning::Telegram {method} ({chat_env}): {type(e).__name__}")
+        return None
+
+
+def check_telegram():
+    """Deneme modunda: kanala bir şey atmadan botun yetkisini kontrol et, gruba test mesajı gönder."""
+    bot = (os.getenv("TG_TOKEN") or "").split(":")[0]
+    member = telegram("getChatMember", "TG_CHANNEL", user_id=bot)
+    if member:
+        print(f"::notice::Kanaldaki bot durumu: {member['status']}")
+    if telegram("sendMessage", "TG_CHAT", text="Test: deneme çalışması tamamlandı, bildirimler buraya gelecek."):
+        print("::notice::Gruba test mesajı gönderildi")
+
+
 def publish(video, title, description):
     if DRY_RUN:
         Path("output").mkdir(exist_ok=True)
         Path("output/preview.mp4").write_bytes(video.read_bytes())
         print("Deneme modu:", title)
+        check_telegram()
         return None
-    return upload(video, title, description)
+    vid = upload(video, title, description)
+    with open(video, "rb") as f:
+        sent = telegram("sendVideo", "TG_CHANNEL", files={"video": f},
+                        caption=f"{title}\n\n{description}"[:1024], supports_streaming="true")
+    private = (os.getenv("PRIVACY") or "private") != "public"
+    telegram("sendMessage", "TG_CHAT",
+             text=f"YouTube'a yüklendi{' (gizli)' if private else ''}: https://youtu.be/{vid}\n"
+                  f"Telegram kanalı: {'gönderildi' if sent else 'GÖNDERİLEMEDİ'}")
+    return vid
 
 
 def main():
