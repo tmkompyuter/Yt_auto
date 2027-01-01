@@ -1,5 +1,5 @@
 """Kripto Shorts ajanı: veri -> analiz -> grafik -> ses -> video -> YouTube."""
-import asyncio, json, os, re, subprocess, tempfile
+import asyncio, json, os, random, re, subprocess, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -212,6 +212,82 @@ def render_story(tmp, story, fps=10):
     return final
 
 
+def pick_quiz(history):
+    """Gerçek geçmişten rastgele bir kesit: 60 gün gösterilir, sonraki 10 gün saklanır."""
+    syms = list(SYMBOLS)
+    random.shuffle(syms)
+    for sym in syms:
+        try:
+            cs = candles(SYMBOLS[sym], 1440)
+        except Exception as e:
+            print(f"{sym}: {e}")
+            continue
+        for _ in range(20):
+            if len(cs) < 70:
+                break
+            i = random.randrange(len(cs) - 69)
+            day = datetime.fromtimestamp(cs[i + 59]["t"], timezone.utc).date()
+            key = f"quiz|{sym}|{day}"
+            if key not in history:
+                return key, sym, cs[i:i + 70], day
+    return None
+
+
+def quiz_frame(path, cs, shown, head, sub):
+    fig = plt.figure(figsize=(5.4, 9.6), dpi=200, facecolor=BG)
+    ax = fig.add_axes([0.06, 0.27, 0.88, 0.5], facecolor=BG)
+    for i, c in enumerate(cs[:shown]):
+        col = UP if c["c"] >= c["o"] else DOWN
+        ax.vlines(i, c["l"], c["h"], color=col, lw=1)
+        ax.bar(i, abs(c["c"] - c["o"]) or c["c"] * 1e-4, bottom=min(c["o"], c["c"]), color=col, width=0.7)
+    ax.axvline(59.5, color=GOLD, ls="--", lw=1)
+    ax.set_xlim(-1, 70)
+    ax.set_ylim(min(c["l"] for c in cs), max(c["h"] for c in cs))
+    ax.axis("off")
+    fig.text(0.5, 0.87, head, color=GOLD, ha="center", va="center", fontsize=28, weight="bold")
+    fig.text(0.5, 0.17, sub, color=FG, ha="center", va="center", fontsize=18, weight="bold")
+    fig.text(0.5, 0.04, "Not financial advice \u00b7 Data: Kraken", color="#8a93a3", ha="center", fontsize=9)
+    fig.savefig(path, facecolor=BG)
+    plt.close(fig)
+
+
+def render_quiz(tmp, sym, cs, day):
+    up = cs[-1]["c"] > cs[59]["c"]
+    change = cs[-1]["c"] / cs[59]["c"] - 1
+    word = "UP" if up else "DOWN"
+    clips = []
+
+    def clip(name, png, audio_args):
+        out = tmp / f"{name}.mp4"
+        ffmpeg("-loop", "1", "-framerate", "30", "-i", str(png), *audio_args, "-c:v", "libx264",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "1", "-shortest", str(out))
+        clips.append(f"file '{out}'")
+
+    def say(name, shown, head, sub, text):
+        png, mp3 = tmp / f"{name}.png", tmp / f"{name}.mp3"
+        quiz_frame(png, cs, shown, head, sub)
+        asyncio.run(speak(text, mp3))
+        clip(name, png, ["-i", str(mp3)])
+
+    silence = ["-f", "lavfi", "-t", "1", "-i", "anullsrc=r=48000:cl=mono"]
+    say("ask", 60, "UP or DOWN?", "Next 10 days. Comment now.",
+        "Up or down? Guess the next ten days, and comment before the reveal.")
+    for n in (3, 2, 1):
+        png = tmp / f"c{n}.png"
+        quiz_frame(png, cs, 60, str(n), "Lock in your guess")
+        clip(f"c{n}", png, silence)
+    for shown in range(61, 70):
+        png = tmp / f"r{shown}.png"
+        quiz_frame(png, cs, shown, "...", "Revealing")
+        clip(f"r{shown}", png, ["-f", "lavfi", "-t", "0.3", "-i", "anullsrc=r=48000:cl=mono"])
+    say("end", 70, f"{word} {change:+.1%}", f"{sym}, from {day}\nWere you right?",
+        f"It went {word.lower()}. This was {sym}. Were you right? Tell me in the comments.")
+    (tmp / "list.txt").write_text("\n".join(clips))
+    final = tmp / "final.mp4"
+    ffmpeg("-f", "concat", "-safe", "0", "-i", str(tmp / "list.txt"), "-c", "copy", str(final))
+    return final
+
+
 def publish(video, title, description):
     if DRY_RUN:
         Path("output").mkdir(exist_ok=True)
@@ -224,9 +300,11 @@ def publish(video, title, description):
 def main():
     history = json.loads(HISTORY.read_text()) if HISTORY.exists() else {}
     story = next((x for x in STORIES if f"story|{x['id']}" not in history), None)
-    # Her üç videodan ikisi hikâye, biri seviye analizi
-    chosen = pick(history) if len(history) % 3 == 2 or not story else None
-    if not chosen and not story:
+    # Sırayla: hikâye, "Up or down?", seviye analizi
+    turn = len(history) % 3
+    quiz = pick_quiz(history) if turn == 1 or (turn == 0 and not story) else None
+    chosen = pick(history) if turn == 2 or (not story and not quiz) else None
+    if not chosen and not story and not quiz:
         print("Yeni içerik yok: stories.py dosyasına hikâye ekleyin.")
         return
     with tempfile.TemporaryDirectory() as d:
@@ -238,6 +316,13 @@ def main():
             video = render(Path(d), sym, tf, cs, a, parts)
             title = f"{sym} {FRAMES[tf]}: {money(a['trigger'])} is the key level #Shorts"
             text, record = "\n".join(t for _, t in parts), dict(a)
+        elif quiz:
+            key, sym, cs, day = quiz
+            video = render_quiz(Path(d), sym, cs, day)
+            number = sum(k.startswith("quiz|") for k in history) + 1
+            title = f"Up or down? Guess the chart #{number} #Shorts"
+            text = "Comment your guess before the reveal. Not financial advice."
+            record = {}
         else:
             key = f"story|{story['id']}"
             video = render_story(Path(d), story)
