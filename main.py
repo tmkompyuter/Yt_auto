@@ -1,5 +1,5 @@
 """Kripto Shorts ajanı: veri -> analiz -> grafik -> ses -> video -> YouTube."""
-import asyncio, json, os, random, re, subprocess, tempfile
+import asyncio, json, os, random, re, subprocess, tempfile, traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -337,4 +337,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # hata ayrıntısı GitHub çalışma sayfasında görünsün
+        print("::error::" + traceback.format_exc()[-1500:].replace("%", "%25").replace("\n", "%0A"))
+        raise
