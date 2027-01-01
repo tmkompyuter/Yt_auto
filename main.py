@@ -8,6 +8,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import requests
 
+from stories import STORIES
+
 HISTORY = Path("history.json")
 SYMBOLS = {"BTC": "XBTUSD", "ETH": "ETHUSD", "SOL": "SOLUSD", "XRP": "XRPUSD", "ADA": "ADAUSD"}
 FRAMES = {240: "4H", 1440: "Daily"}
@@ -80,36 +82,13 @@ def money(v):
     return s
 
 
-def hook(sym, a):
-    """AI yalnızca rakamsız bir giriş cümlesi yazar; sayılar koddan gelir."""
-    fallback = f"{sym} is approaching a decision zone."
-    key = os.getenv("GEMINI_API_KEY")
-    if not key:
-        return fallback
-    model = os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite"
-    prompt = (f"Write one intriguing opening sentence in English, max 12 words, about {sym}. "
-              f"Trend is {'up' if a['bull'] else 'down'}. No numbers, promises, buy/sell calls or cliches. "
-              "Return only the sentence.")
-    try:
-        r = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers={"x-goog-api-key": key},
-            json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=60)
-        r.raise_for_status()
-        text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"')
-        return text if 0 < len(text) < 120 and not re.search(r"\d|\n", text) else fallback
-    except Exception as e:
-        print("Gemini unavailable:", type(e).__name__)
-        return fallback
-
-
 def scenes(sym, tf, a, prev_result):
     above, below = ("above", "below") if a["bull"] else ("below", "above")
     out = []
     if prev_result:
         out.append(("SCORECARD", f"Our last {sym} setup {prev_result}."))
     out += [
-        ("THESIS", f"{hook(sym, a)} The {FRAMES[tf]} trend is {'up' if a['bull'] else 'down'}."),
+        ("THESIS", f"{sym} is {a['distance']:.1%} away from its key level. The {FRAMES[tf]} trend is {'up' if a['bull'] else 'down'}."),
         ("KEY LEVELS", f"Resistance {money(a['res'])} dollars, support {money(a['sup'])} dollars."),
         ("BREAKOUT", f"A candle close {above} {money(a['trigger'])} confirms the setup."),
         ("INVALIDATION", f"A close {below} {money(a['invalid'])} cancels it."),
@@ -184,28 +163,92 @@ def upload(path, title, description):
                               media_body=MediaFileUpload(str(path), resumable=True)).execute()["id"]
 
 
+def duration(path):
+    return float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                          "-of", "csv=p=0", str(path)]))
+
+
+def render_story(tmp, story, fps=10):
+    """Grafik akarak çizilir, altyazı konuşmayla birlikte 4'er kelime ilerler."""
+    mp3 = tmp / "voice.mp3"
+    text = " ".join(story["lines"]) + " Not financial advice."
+    asyncio.run(speak(text, mp3))
+    total = int(duration(mp3) * fps) + 1
+    words = text.split()
+    chunks = [" ".join(words[i:i + 4]) for i in range(0, len(words), 4)]
+    labels, values = zip(*story["points"])
+    n = len(values) - 1
+    fig = plt.figure(figsize=(5.4, 9.6), dpi=200, facecolor=BG)
+    ax = fig.add_axes([0.1, 0.36, 0.8, 0.38], facecolor=BG)
+    if story["log"]:
+        ax.set_yscale("log")
+    ax.plot(range(n + 1), values, alpha=0)  # eksen sınırlarını sabitle
+    ax.set_xlim(-0.3, n + 0.3)
+    ax.axis("off")
+    for i, label in enumerate(labels):
+        ax.text(i, -0.03 - 0.05 * (i % 2), label, transform=ax.get_xaxis_transform(),
+                color="#8a93a3", ha="center", va="top", fontsize=8)
+    color = UP if values[-1] >= values[0] else DOWN
+    line, = ax.plot([], [], color=color, lw=4)
+    dot, = ax.plot([], [], "o", color=GOLD, ms=10)
+    import textwrap
+    fig.text(0.5, 0.86, textwrap.fill(story["title"], 22), color=GOLD, ha="center", va="center", fontsize=24, weight="bold")
+    caption = fig.text(0.5, 0.2, "", color=FG, ha="center", va="center", fontsize=21, weight="bold")
+    fig.text(0.5, 0.04, "Not financial advice · Chart is approximate and simplified", color="#8a93a3", ha="center", fontsize=8)
+    for f in range(total):
+        p = min(f / (total * 0.85), 1) * n
+        k = min(int(p), n - 1)
+        t = p - k
+        a, b = values[k], values[k + 1]
+        y = a * (b / a) ** t if story["log"] else a + (b - a) * t
+        line.set_data([*range(k + 1), p], [*values[:k + 1], y])
+        dot.set_data([p], [y])
+        caption.set_text(textwrap.fill(chunks[min(f * len(chunks) // total, len(chunks) - 1)], 20))
+        fig.savefig(tmp / f"f{f:05d}.png", facecolor=BG)
+    plt.close(fig)
+    final = tmp / "final.mp4"
+    ffmpeg("-framerate", str(fps), "-i", str(tmp / "f%05d.png"), "-i", str(mp3), "-r", "30",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-shortest", str(final))
+    return final
+
+
+def publish(video, title, description):
+    if DRY_RUN:
+        Path("output").mkdir(exist_ok=True)
+        Path("output/preview.mp4").write_bytes(video.read_bytes())
+        print("Deneme modu:", title)
+        return None
+    return upload(video, title, description)
+
+
 def main():
     history = json.loads(HISTORY.read_text()) if HISTORY.exists() else {}
-    chosen = pick(history)
-    if not chosen:
-        print("Yeni senaryo yok.")
+    story = next((x for x in STORIES if f"story|{x['id']}" not in history), None)
+    # Her üç videodan ikisi hikâye, biri seviye analizi
+    chosen = pick(history) if len(history) % 3 == 2 or not story else None
+    if not chosen and not story:
+        print("Yeni içerik yok: stories.py dosyasına hikâye ekleyin.")
         return
-    _, key, sym, tf, cs, a = chosen
-    past = [k for k in history if k.startswith(f"{sym}|{tf}|")]
-    prev = score(history[max(past, key=lambda k: history[k]["candle"])], cs) if past else None
-    parts = scenes(sym, tf, a, prev)
     with tempfile.TemporaryDirectory() as d:
-        video = render(Path(d), sym, tf, cs, a, parts)
-        title = f"{sym} {FRAMES[tf]}: {money(a['trigger'])} is the key level #Shorts"
-        if DRY_RUN:
-            Path("output").mkdir(exist_ok=True)
-            Path("output/preview.mp4").write_bytes(video.read_bytes())
-            print("Deneme modu:", title)
-            return
-        vid = upload(video, title, "\n".join(t for _, t in parts))
-    history[key] = {**a, "video_id": vid}
-    HISTORY.write_text(json.dumps(history, indent=2))
-    print("Yüklendi:", vid)
+        if chosen:
+            _, key, sym, tf, cs, a = chosen
+            past = [k for k in history if k.startswith(f"{sym}|{tf}|")]
+            prev = score(history[max(past, key=lambda k: history[k]["candle"])], cs) if past else None
+            parts = scenes(sym, tf, a, prev)
+            video = render(Path(d), sym, tf, cs, a, parts)
+            title = f"{sym} {FRAMES[tf]}: {money(a['trigger'])} is the key level #Shorts"
+            text, record = "\n".join(t for _, t in parts), dict(a)
+        else:
+            key = f"story|{story['id']}"
+            video = render_story(Path(d), story)
+            title = f"{story['title']} #Shorts"
+            text = " ".join(story["lines"]) + "\n\nNot financial advice. Chart values are approximate."
+            record = {}
+        vid = publish(video, title, text)
+    if vid:
+        history[key] = {**record, "video_id": vid}
+        HISTORY.write_text(json.dumps(history, indent=2))
+        print("Yüklendi:", vid)
 
 
 if __name__ == "__main__":
