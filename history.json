@@ -1,1 +1,13 @@
-{}
+{
+  "XRP|240|2027-01-01": {
+    "price": 0.74025,
+    "res": 0.8323,
+    "sup": 0.73144,
+    "bull": false,
+    "trigger": 0.73144,
+    "invalid": 0.8323,
+    "distance": 0.011901384667342094,
+    "candle": 1798761600,
+    "video_id": "I6LtyCyBKR8"
+  }
+}
