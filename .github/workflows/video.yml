@@ -1,0 +1,47 @@
+name: video
+on:
+  schedule:
+    - cron: "17 7 * * 1,4"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Deneme (yükleme yok)"
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: video
+jobs:
+  uret:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -r requirements.txt
+      - run: python main.py
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          PRIVACY: ${{ vars.PRIVACY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+      - if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: output/preview.mp4
+          if-no-files-found: ignore
+      - name: Hafızayı kaydet
+        run: |
+          git diff --quiet history.json && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "history güncellendi" history.json
+          git pull --rebase && git push
